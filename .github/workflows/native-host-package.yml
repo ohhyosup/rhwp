@@ -110,3 +110,111 @@ jobs:
           path: dist/rhwp-native-host-${{ matrix.platform }}/
           if-no-files-found: error
           retention-days: 7
+
+  package-android-arm64:
+    name: Package android-arm64-v8a
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/native-host-package
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable (2026-07-16)
+        with:
+          toolchain: 1.93.1
+          targets: aarch64-linux-android
+
+      - name: Locate Android NDK (30.0.16248370 or preinstalled)
+        id: ndk
+        run: |
+          set -euo pipefail
+          NDK_DIR=""
+          for cand in \
+            "/usr/local/lib/android/sdk/ndk/30.0.16248370" \
+            "${ANDROID_NDK_HOME:-}" \
+            "${ANDROID_NDK_LATEST_HOME:-}" \
+            "${ANDROID_SDK_ROOT:-}/ndk/30.0.16248370"; do
+            if [ -n "$cand" ] && [ -d "$cand/toolchains/llvm/prebuilt/linux-x86_64/bin" ]; then
+              NDK_DIR="$cand"
+              break
+            fi
+          done
+          if [ -z "$NDK_DIR" ] && [ -d "/usr/local/lib/android/sdk/ndk" ]; then
+            NDK_DIR="$(find /usr/local/lib/android/sdk/ndk -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n1)"
+          fi
+          echo "Detected NDK_DIR=$NDK_DIR"
+          test -x "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+          echo "ndk_dir=$NDK_DIR" >> "$GITHUB_OUTPUT"
+          echo "ndk_bin=$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_OUTPUT"
+
+      - name: Build librhwp_native_ffi.so (CPU native-skia, 16KiB page align)
+        env:
+          CC_aarch64_linux_android: ${{ steps.ndk.outputs.ndk_bin }}/aarch64-linux-android26-clang
+          CXX_aarch64_linux_android: ${{ steps.ndk.outputs.ndk_bin }}/aarch64-linux-android26-clang++
+          AR_aarch64_linux_android: ${{ steps.ndk.outputs.ndk_bin }}/llvm-ar
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: ${{ steps.ndk.outputs.ndk_bin }}/aarch64-linux-android26-clang
+          RUSTFLAGS: -C link-arg=-Wl,-z,max-page-size=16384
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p rhwp-native-ffi --features native-skia --target aarch64-linux-android
+
+      - name: Build librhwp_flutter_owner.so (16KiB page align)
+        run: |
+          set -euo pipefail
+          mkdir -p dist/jniLibs/arm64-v8a
+          cp "$CARGO_TARGET_DIR/aarch64-linux-android/release/librhwp_native_ffi.so" dist/jniLibs/arm64-v8a/librhwp_native_ffi.so
+          "${{ steps.ndk.outputs.ndk_bin }}/aarch64-linux-android26-clang" \
+            -std=c11 -O2 -fPIC -Wall -Wextra -Werror -pthread \
+            -shared -Wl,-z,max-page-size=16384 \
+            -Ibindings/Flutter/src \
+            bindings/Flutter/src/owner_dispatcher.c \
+            bindings/Flutter/src/android_raster.c \
+            -ljnigraphics -ldl \
+            -o dist/jniLibs/arm64-v8a/librhwp_flutter_owner.so
+          ls -lh dist/jniLibs/arm64-v8a/
+
+      - name: Check 16KiB LOAD segment alignment (Android 15+)
+        run: |
+          set -euo pipefail
+          READELF="${{ steps.ndk.outputs.ndk_bin }}/llvm-readelf"
+          for so in dist/jniLibs/arm64-v8a/librhwp_native_ffi.so dist/jniLibs/arm64-v8a/librhwp_flutter_owner.so; do
+            echo "=== $so ==="
+            "$READELF" -lW "$so"
+            python3 - "$READELF" "$so" << 'PY'
+          import re, subprocess, sys
+          readelf, so = sys.argv[1], sys.argv[2]
+          out = subprocess.check_output([readelf, "-lW", so], text=True)
+          loads = [line for line in out.splitlines() if line.strip().startswith("LOAD")]
+          assert loads, f"No LOAD segments in {so}"
+          bad = []
+          for line in loads:
+              m = re.search(r'(0x[0-9a-fA-F]+)\s*$', line)
+              align = int(m.group(1), 16) if m else 0
+              print(f"  {line.strip()} -> align={align} (0x{align:x})")
+              if align < 16384 or align % 16384 != 0:
+                  bad.append((line.strip(), align))
+          if bad:
+              print(f"FAIL: {so} has non-16KiB aligned LOAD segments: {bad}")
+              sys.exit(1)
+          print(f"PASS: {so} all {len(loads)} LOAD segments >= 16KiB aligned")
+          PY
+          done
+
+      - name: Upload Android jniLibs artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rhwp-android-arm64-v8a
+          path: dist/jniLibs/
+          if-no-files-found: error
+          retention-days: 7
