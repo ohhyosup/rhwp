@@ -89,6 +89,7 @@ typedef char* (*PresentationRequest)(const uint8_t*, size_t);
 typedef char* (*BufferCopy)(uint64_t, uint8_t*, size_t);
 typedef char* (*BufferRelease)(uint64_t);
 typedef void (*StringFree)(char*);
+typedef char* (*SessionRequest)(uint64_t, const uint8_t*, size_t);
 typedef struct NativeApi {
   HostRequest host;
   Capabilities capabilities;
@@ -96,6 +97,8 @@ typedef struct NativeApi {
   BufferRelease release;
   StringFree string_free;
   PresentationRequest presentation;
+  /* Optional: older Native libraries may not export rhwp_session_request. */
+  SessionRequest session_request;
 } NativeApi;
 #ifndef RHWP_FLUTTER_LINKED_NATIVE
 static NativeApi pinned_api;
@@ -113,6 +116,7 @@ int rhwp_flutter_owner_has_android_raster(void) {
   return 0;
 #endif
 }
+int rhwp_flutter_owner_has_session_request(void) { return 1; }
 void rhwp_flutter_owner_release_raster_tile(uint64_t tile) {
 #ifdef __ANDROID__
   rhwp_android_raster_release(tile);
@@ -205,6 +209,7 @@ static int load_api(RhwpFlutterOwner* owner) {
     .release = rhwp_session_buffer_release,
     .string_free = rhwp_string_free,
     .presentation = rhwp_presentation_request,
+    .session_request = rhwp_session_request,
   };
   return 1;
 }
@@ -231,6 +236,7 @@ static int load_api(RhwpFlutterOwner* owner) {
       LOAD_API(release, "rhwp_session_buffer_release");
       LOAD_API(string_free, "rhwp_string_free");
       LOAD_API(presentation, "rhwp_presentation_request");
+      LOAD_API(session_request, "rhwp_session_request");
 #undef LOAD_API
       if (api.host && api.capabilities && api.copy && api.release && api.string_free) {
         pinned_path = duplicate(owner->library_path);
@@ -382,6 +388,17 @@ static void execute(RhwpFlutterOwner* owner, Command* command) {
     native = owner->api.release(command->handle);
     if (native_true(native, "ok")) remove_handle(owner->buffers, &owner->buffer_count, command->handle);
     reply->json = copy_json(owner, reply, native);
+  } else if (reply->operation == RHWP_FLUTTER_SESSION_REQUEST) {
+    if (!owner->api.session_request) {
+      reply->json = local_json(owner, reply,
+          "{\"ok\":false,\"code\":\"unsupported\",\"error\":\"Native library does not export rhwp_session_request.\"}");
+    } else {
+      /* Runs on the owner OS thread, the only thread allowed to touch the TLS
+       * session handle. copy_json duplicates the reply and frees the Native
+       * string with rhwp_string_free. */
+      native = owner->api.session_request(command->handle, command->json, command->json_length);
+      reply->json = copy_json(owner, reply, native);
+    }
   } else if (reply->operation == RHWP_FLUTTER_CREATE_WORKER && owner->worker_count >= MAX_WORKERS) {
     /* Reject before Native allocates another worker that cannot be tracked. */
     reply->error = -3;
@@ -523,11 +540,12 @@ RhwpFlutterOwner* rhwp_flutter_owner_create(const char* path) {
 int rhwp_flutter_owner_submit(RhwpFlutterOwner* owner, uint64_t id, int operation,
     const uint8_t* json, size_t json_length, const uint8_t* data, size_t data_length,
     uint64_t handle, size_t buffer_length) {
-  if (!owner || !id || operation < RHWP_FLUTTER_HOST || operation > RHWP_FLUTTER_STORE_RASTER
+  if (!owner || !id || operation < RHWP_FLUTTER_HOST || operation > RHWP_FLUTTER_SESSION_REQUEST
       || json_length > MAX_JSON_BYTES || data_length > MAX_PAYLOAD_BYTES
       || buffer_length > MAX_PAYLOAD_BYTES || (json_length && !json) || (data_length && !data)
       || ((operation == RHWP_FLUTTER_COPY_RELEASE_BUFFER || operation == RHWP_FLUTTER_STORE_RASTER) && (!buffer_length || !handle))
-      || (operation == RHWP_FLUTTER_STORE_RASTER && (!json_length || json_length > 256 || data_length))) return -1;
+      || (operation == RHWP_FLUTTER_STORE_RASTER && (!json_length || json_length > 256 || data_length))
+      || (operation == RHWP_FLUTTER_SESSION_REQUEST && (!handle || !json_length || data_length))) return -1;
   size_t bytes = json_length + data_length + (operation == RHWP_FLUTTER_COPY_RELEASE_BUFFER ? buffer_length : 0);
   mutex_lock(&owner->mutex);
   int error = owner->closing || owner->finished ? -2 : !owner->available ? -6 : owner->outstanding >= MAX_RPC ? -3

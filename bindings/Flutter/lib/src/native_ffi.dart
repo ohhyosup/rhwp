@@ -218,6 +218,9 @@ final class NativeOwnerTransport
         'ownerPresentationCleanup':
             ownerAbi >= 2 &&
             library.providesSymbol('rhwp_flutter_reply_claim_snapshot'),
+        'ownerSessionRequest': library.providesSymbol(
+          'rhwp_flutter_owner_has_session_request',
+        ),
       };
       if (transport._capabilities['abiVersion'] != 1) {
         throw const NativeCallException(
@@ -515,6 +518,29 @@ final class NativeOwnerTransport
       },
     );
     return result.json['worker']! as int;
+  }
+
+  /// Calls the pinned Native library's `rhwp_session_request` on the owner
+  /// thread. [handle] must be a session handle created on that same owner
+  /// thread (for example a legacy `rhwp_session_open` handle).
+  Future<Map<String, Object?>> sessionRequest(
+    int handle,
+    Map<String, Object?> request,
+  ) async {
+    if (handle <= 0) {
+      throw ArgumentError.value(
+        handle,
+        'handle',
+        'Expected a positive handle.',
+      );
+    }
+    if (capabilities['ownerSessionRequest'] != true) {
+      throw const NativeCallException(
+        'unsupported',
+        'Owner dispatcher does not support sessionRequest.',
+      );
+    }
+    return (await _request(8, handle: handle, request: request)).json;
   }
 
   @override

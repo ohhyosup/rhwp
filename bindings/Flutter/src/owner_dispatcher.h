@@ -27,7 +27,13 @@ enum RhwpFlutterOperation {
   RHWP_FLUTTER_RELEASE_WORKER = 4,
   RHWP_FLUTTER_COPY_RELEASE_BUFFER = 5,
   RHWP_FLUTTER_RELEASE_BUFFER = 6,
-  RHWP_FLUTTER_STORE_RASTER = 7
+  RHWP_FLUTTER_STORE_RASTER = 7,
+  /* Optional ABI2 extension. Calls the pinned Native library's
+   * rhwp_session_request(handle, json, json_length) on the owner thread and
+   * returns its JSON string in reply->json (freed with rhwp_string_free).
+   * `handle` must belong to an owner-thread session. Returns code
+   * "unsupported" if the loaded Native library does not export the symbol. */
+  RHWP_FLUTTER_SESSION_REQUEST = 8
 };
 
 typedef struct RhwpFlutterReply {
@@ -66,6 +72,10 @@ RHWP_FLUTTER_EXPORT RhwpFlutterReply* rhwp_flutter_owner_poll(RhwpFlutterOwner*)
 /* Optional ABI2 Android extension. STORE_RASTER consumes an accepted Native
  * buffer and returns tileId JSON without transferring pixels to Dart. */
 RHWP_FLUTTER_EXPORT int rhwp_flutter_owner_has_android_raster(void);
+/* ABI2 dispatcher marker: this dispatcher accepts RHWP_FLUTTER_SESSION_REQUEST.
+ * The loaded Native library may still lack rhwp_session_request; that call
+ * then returns a JSON object with code "unsupported". */
+RHWP_FLUTTER_EXPORT int rhwp_flutter_owner_has_session_request(void);
 RHWP_FLUTTER_EXPORT uint64_t rhwp_flutter_reply_claim_raster_tile(RhwpFlutterOwner*, RhwpFlutterReply*);
 RHWP_FLUTTER_EXPORT void rhwp_flutter_owner_release_raster_tile(uint64_t tile);
 /* Optional ABI2 extension. The notifier posts an asynchronous wakeup and

@@ -806,6 +806,21 @@ fn worker_output(host: &mut Host, worker: u64, output: NativeRuntimeOutput) -> V
             NativeRuntimeOutput::SystemFontFamilies { target, families } => {
                 json!({"ok":true,"kind":"systemFontFamilies","target":target,"families":families})
             }
+            NativeRuntimeOutput::FontState {
+                target,
+                state,
+                font_generation,
+            } => {
+                json!({"ok":true,"kind":"fontState","target":target,"state":state,"fontGeneration":font_generation})
+            }
+            NativeRuntimeOutput::SetFonts {
+                target,
+                changed,
+                state,
+                font_generation,
+            } => {
+                json!({"ok":true,"kind":"setFonts","target":target,"changed":changed,"state":state,"fontGeneration":font_generation})
+            }
             NativeRuntimeOutput::ImeContext(context) => {
                 json!({"ok":true,"kind":"imeContext","context":context})
             }
@@ -1132,6 +1147,7 @@ pub extern "C" fn rhwp_session_capabilities() -> *mut c_char {
         capabilities["characterDecorationFormatting"] = true.into();
         capabilities["characterHighlightFormatting"] = true.into();
         capabilities["systemFontFamilies"] = cfg!(feature = "native-skia").into();
+        capabilities["workerSetFonts"] = true.into();
         capabilities["textUnitSelection"] = true.into();
         capabilities["insertShape"] = true.into();
         capabilities["minShapeSize"] = MIN_SHAPE_SIZE.into();

@@ -259,6 +259,17 @@ pub enum NativeRuntimeCommand {
     SystemFontFamilies {
         target: NativeRuntimeTarget,
     },
+    /// Read the explicit font snapshot and generation of the open document.
+    FontState {
+        target: NativeRuntimeTarget,
+    },
+    /// Replace explicit TTF/OTF/TTC font files and the optional layout
+    /// declaration. A successful change advances only font generation.
+    SetFonts {
+        target: NativeRuntimeTarget,
+        paths: Vec<std::path::PathBuf>,
+        environment: Option<crate::renderer::font_environment::FontEnvironment>,
+    },
     ImeContext {
         target: NativeRuntimeTarget,
     },
@@ -639,6 +650,9 @@ impl NativeRuntimeCommand {
             | Self::SetSelection { selection, .. }
             | Self::SelectionFormatting { selection, .. }
             | Self::ParagraphStyles { selection, .. } => selection_bytes(selection),
+            Self::SetFonts { paths, .. } => paths
+                .iter()
+                .try_fold(0usize, |total, path| total.checked_add(path.as_os_str().len())),
             Self::ReplaceRange {
                 selection, text, ..
             } => selection_bytes(selection).and_then(|bytes| bytes.checked_add(text.capacity())),
@@ -880,6 +894,17 @@ pub enum NativeRuntimeOutput {
         target: NativeRuntimeTarget,
         families: Vec<String>,
     },
+    FontState {
+        target: NativeRuntimeTarget,
+        state: super::fonts::NativeFontState,
+        font_generation: u64,
+    },
+    SetFonts {
+        target: NativeRuntimeTarget,
+        changed: bool,
+        state: super::fonts::NativeFontState,
+        font_generation: u64,
+    },
     ImeContext(NativeImeContext),
     ImeEditContext(Box<NativeImeEditContext>),
     Clipboard {
@@ -987,6 +1012,8 @@ impl fmt::Debug for NativeRuntimeOutput {
             Self::EditableObject { .. } => "EditableObject",
             Self::PictureObject { .. } => "PictureObject",
             Self::SystemFontFamilies { .. } => "SystemFontFamilies",
+            Self::FontState { .. } => "FontState",
+            Self::SetFonts { .. } => "SetFonts",
             Self::ImeContext(_) => "ImeContext",
             Self::ImeEditContext(_) => "ImeEditContext",
             Self::Clipboard { .. } => "Clipboard",

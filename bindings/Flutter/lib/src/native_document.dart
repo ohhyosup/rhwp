@@ -39,6 +39,73 @@ class NativeDocumentInfo {
   };
 }
 
+class NativeFontSource {
+  const NativeFontSource({
+    required this.blake3,
+    required this.byteLength,
+    required this.faceCount,
+  });
+  factory NativeFontSource.fromJson(Map<String, Object?> json) =>
+      NativeFontSource(
+        blake3: json['blake3']! as String,
+        byteLength: json['byteLength']! as int,
+        faceCount: json['faceCount']! as int,
+      );
+  final String blake3;
+  final int byteLength;
+  final int faceCount;
+}
+
+/// Explicit native font sources, layout declaration and generation in effect.
+class NativeFontState {
+  const NativeFontState({
+    required this.fingerprint,
+    required this.sources,
+    required this.environment,
+    required this.fontGeneration,
+  });
+  factory NativeFontState.fromJson(
+    Map<String, Object?> json,
+    int fontGeneration,
+  ) {
+    final rawSources = json['sources'];
+    final fingerprint = json['fingerprint'];
+    final environment = json['environment'];
+    if (rawSources is! List || fingerprint is! String) {
+      throw const NativeCallException(
+        'invalidFontState',
+        'Native returned an invalid font state.',
+      );
+    }
+    return NativeFontState(
+      fingerprint: fingerprint,
+      sources: List.unmodifiable(
+        rawSources.map(
+          (source) => NativeFontSource.fromJson(
+            Map<String, Object?>.from(source as Map),
+          ),
+        ),
+      ),
+      environment: environment == null
+          ? null
+          : Map<String, Object?>.unmodifiable(
+              Map<String, Object?>.from(environment as Map),
+            ),
+      fontGeneration: fontGeneration,
+    );
+  }
+  final String fingerprint;
+  final List<NativeFontSource> sources;
+  final Map<String, Object?>? environment;
+  final int fontGeneration;
+}
+
+class NativeFontUpdate {
+  const NativeFontUpdate({required this.changed, required this.state});
+  final bool changed;
+  final NativeFontState state;
+}
+
 class NativePageSize {
   const NativePageSize(this.width, this.height);
   final double width;
@@ -353,6 +420,67 @@ class NativeDocument {
       _enqueue(_Operation(() => const {'op': 'info'}))
           .then((value) => value! as NativeDocumentInfo);
 
+  NativeFontState _fontStateFrom(Map<String, Object?> result) {
+    final state = result['state'];
+    final generation = result['fontGeneration'];
+    if (state is! Map || generation is! int) {
+      throw const NativeCallException(
+        'invalidFontState',
+        'Native returned an invalid font state.',
+      );
+    }
+    return NativeFontState.fromJson(
+      Map<String, Object?>.from(state),
+      generation,
+    );
+  }
+
+  /// Reads the native worker's explicit font snapshot and generation.
+  Future<NativeFontState> fontState() async {
+    if (transport.capabilities['workerSetFonts'] != true) {
+      throw const NativeCallException(
+        'unsupported',
+        'Native worker does not support font state.',
+      );
+    }
+    final result = await _request('fontState', const {}, null);
+    return _fontStateFrom(result);
+  }
+
+  /// Replaces the worker's explicit TTF/OTF/TTC files and optional layout
+  /// environment. Identical ordered bytes and declaration are a no-op; a
+  /// change advances only fontGeneration, never the document revision.
+  Future<NativeFontUpdate> setFonts({
+    required List<String> paths,
+    Map<String, dynamic>? environment,
+  }) async {
+    if (transport.capabilities['workerSetFonts'] != true) {
+      throw const NativeCallException(
+        'unsupported',
+        'Native worker does not support font updates.',
+      );
+    }
+    if (paths.length > 256 || paths.any((path) => path.isEmpty)) {
+      throw ArgumentError.value(
+        paths,
+        'paths',
+        'Expected at most 256 non-empty font paths.',
+      );
+    }
+    final result = await _request('setFonts', {
+      'paths': paths,
+      'environment': ?environment,
+    }, null);
+    final changed = result['changed'];
+    if (changed is! bool) {
+      throw const NativeCallException(
+        'invalidFontState',
+        'Native returned an invalid font update.',
+      );
+    }
+    return NativeFontUpdate(changed: changed, state: _fontStateFrom(result));
+  }
+
   /// Inserts a private, bounded copy of a PNG/JPEG at the captured caret.
   Future<void> insertPicture(Uint8List bytes, NativeDocumentInfo expected) {
     final caps = transport.capabilities;
@@ -645,6 +773,7 @@ class NativeDocument {
       'paragraphStyles',
       'pageSetup',
       'systemFontFamilies',
+      'fontState',
       'tableObject',
       'tableCellSelection',
       'tableCellAppearance',
@@ -667,6 +796,7 @@ class NativeDocument {
       'redo',
       'cancelComposition',
       'commitComposition',
+      'setFonts',
     };
     if (!reads.contains(operation) && !mutations.contains(operation)) {
       throw ArgumentError('Unsupported reference editor operation: $operation');
@@ -686,7 +816,8 @@ class NativeDocument {
         'Editor request exceeds 256 KiB.',
       );
     }
-    final interactive = operation != 'accessibility';
+    final interactive =
+        operation != 'accessibility' && operation != 'fontState';
     if (interactive) _preemptInterruptibleRasters();
     _checkAdmission(bytes);
     final owned = Map<String, Object?>.from(jsonDecode(encoded) as Map);

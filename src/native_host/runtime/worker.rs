@@ -412,6 +412,37 @@ fn execute(
             let families = doc.session().system_font_families(target.revision)?;
             Ok(O::SystemFontFamilies { target, families })
         }
+        C::FontState { target } => {
+            let doc = document(owner)?;
+            doc.check(target)?;
+            let session = doc.session();
+            Ok(O::FontState {
+                target,
+                state: session.font_state().clone(),
+                font_generation: session.font_generation(),
+            })
+        }
+        C::SetFonts {
+            target,
+            paths,
+            environment,
+        } => {
+            let doc = document(owner)?;
+            doc.check(target)?;
+            let changed = match &mut doc.owner {
+                DocumentOwner::Viewer(session) => session.set_font_sources(&paths, environment),
+                DocumentOwner::Editor(editor) => {
+                    editor.set_font_sources(target.revision, &paths, environment)
+                }
+            }?;
+            let session = doc.session();
+            Ok(O::SetFonts {
+                target,
+                changed,
+                state: session.font_state().clone(),
+                font_generation: session.font_generation(),
+            })
+        }
         C::ImeContext { target } => {
             let doc = document(owner)?;
             doc.check(target)?;
